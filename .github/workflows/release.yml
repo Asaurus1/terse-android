@@ -1,0 +1,96 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build release APK (signed if secrets configured)
+        id: build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p release-artifacts
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/release-upload-key.jks"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            KEYSTORE_PATH="$KEYSTORE_FILE" ./gradlew :app:assembleRelease --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk "release-artifacts/Terse-${TAG}.apk"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "apk=release-artifacts/Terse-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release signing secrets not configured — building debug-signed APK instead."
+            ./gradlew :app:assembleDebug --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk "release-artifacts/Terse-${TAG}-debug.apk"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "apk=release-artifacts/Terse-${TAG}-debug.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-upload-key.jks"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Terse ${{ steps.meta.outputs.tag }}"
+          files: ${{ steps.build.outputs.apk }}
+          generate_release_notes: true
+          body: |
+            ${{ steps.build.outputs.signed == 'true' && 'Signed release APK built automatically by GitHub Actions.' || 'Debug-signed APK (add `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` repository secrets with key alias `upload` to publish signed release APKs).' }}
