@@ -1,0 +1,6 @@
+{
+  "name": "Terse",
+  "description": "Add tasks and events to Google Tasks and Google Calendar using natural language powered by on-device AICore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

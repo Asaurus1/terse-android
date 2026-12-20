@@ -1,0 +1,71 @@
+<resources>
+    <string name="app_name">Terse</string>
+
+    <!-- Navigation -->
+    <string name="nav_new">New</string>
+    <string name="nav_calendar">Calendar</string>
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Composer screen -->
+    <string name="capture_placeholder">Try "Dentist next Tuesday at 2:30pm for 45 min" or "Buy coffee tomorrow morning"</string>
+    <string name="section_examples">Examples</string>
+    <string name="section_recents">Recents</string>
+    <string name="capture_action_edit">Edit</string>
+    <string name="capture_action_schedule">Schedule</string>
+    <string name="capture_action_voice">Speak task</string>
+    <string name="capture_action_clear">Clear input</string>
+    <string name="capture_draft_title">Edit task</string>
+    <string name="capture_mic_unavailable">Speech input isn\'t available on this device.</string>
+    <string name="capture_empty_input">Type or speak a task first.</string>
+    <string name="capture_notes_hint">Add notes or location (optional)</string>
+    <string name="capture_title_label">Task title</string>
+
+    <!-- Settings screen -->
+    <string name="settings_screen_title">Settings</string>
+    <string name="settings_defaults_title">Scheduling Defaults</string>
+    <string name="settings_ai_title">Use on-device AI</string>
+    <string name="engine_download_button">Download Gemini Nano</string>
+    <string name="engine_recheck_button">Refresh</string>
+    <string name="settings_privacy_note">Parsing stays on your device.</string>
+
+    <!-- Feedback -->
+    <string name="msg_opened_calendar">Opened Google Calendar</string>
+    <string name="msg_opened_calendar_web">Opened Google Calendar in browser</string>
+    <string name="msg_opened_tasks">Sent to Google Tasks (details copied)</string>
+    <string name="msg_opened_tasks_web">Opened Google Tasks in browser</string>
+    <string name="msg_copied_task">Task copied to clipboard</string>
+
+    <!-- Dev mode -->
+    <string name="dev_mode_chip">Dev mode</string>
+    <string name="dev_mode_title">Dev mode</string>
+    <string name="dev_mode_subtitle">Show diagnostic logs and testing options</string>
+    <string name="dev_simulate_actions_title">Simulate app actions</string>
+    <string name="dev_simulate_actions_subtitle">Skip opening Calendar and Tasks so you can test parsing safely</string>
+    <string name="msg_dev_mode_calendar">Dev mode: scheduled for Calendar (not sent)</string>
+    <string name="msg_dev_mode_tasks">Dev mode: scheduled for Tasks (not sent)</string>
+    <string name="settings_view_logs">View logs</string>
+    <string name="logs_sheet_title">Diagnostic logs</string>
+    <string name="logs_empty">No logs recorded yet. Check AI status or edit a task to populate logs.</string>
+    <string name="logs_copy">Copy</string>
+    <string name="logs_clear">Clear</string>
+    <string name="logs_copied">Logs copied</string>
+
+    <!-- Quick pop-up & shortcuts -->
+    <string name="shortcut_quick_add_short">Quick Add</string>
+    <string name="shortcut_quick_add_long">Quick add task or event</string>
+    <string name="tile_quick_add_label">Quick Add</string>
+    <string name="settings_quick_add_title">Quick Pop-Up</string>
+    <string name="settings_quick_add_subtitle">Pin to your home screen, use the Quick Settings tile, or pick it in Panels</string>
+    <string name="settings_quick_add_pin">Add to home</string>
+    <string name="settings_quick_add_pin_requested">Shortcut prompt sent to your launcher</string>
+    <string name="settings_quick_add_pin_unsupported">Your launcher doesn\'t support pinned shortcuts</string>
+    <string name="settings_bottom_layout_title">Bottom-aligned layout</string>
+    <string name="settings_bottom_layout_subtitle">Place the entry box closer to the bottom with examples and editor above it</string>
+    <string name="settings_theme_label">APPEARANCE</string>
+    <string name="settings_tasks_not_installed">Google Tasks isn\'t installed on this device</string>
+    <string name="tasks_missing_title">Google Tasks not installed</string>
+    <string name="tasks_missing_body">Terse can\'t send this to the Google Tasks app because it isn\'t installed. Would you like to use your calendar by default for all entries instead?</string>
+    <string name="tasks_missing_use_calendar">Use Calendar by default</string>
+    <string name="tasks_missing_open_web">Open Tasks on web</string>
+</resources>
