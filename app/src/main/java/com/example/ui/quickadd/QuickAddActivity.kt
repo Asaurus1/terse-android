@@ -1,10 +1,14 @@
 package com.example.ui.quickadd
 
+import android.app.Activity
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,11 +78,14 @@ import com.example.data.ai.AiCoreTaskEngine
 import com.example.data.ai.LocalTaskParser
 import com.example.data.ai.TaskHighlightVisualTransformation
 import com.example.data.ai.TempoLogBuffer
+import com.example.data.integration.GoogleApiResult
+import com.example.data.integration.GoogleAuthState
+import com.example.data.integration.GoogleWorkspaceApiClient
 import com.example.data.integration.GoogleWorkspaceLauncher
 import com.example.data.integration.LaunchOutcome
+import com.example.data.integration.ResolvedHandoffTarget
 import com.example.data.local.PreferencesRepository
 import com.example.domain.AiCoreStatus
-import com.example.domain.DefaultDestinationPref
 import com.example.domain.EngineModePref
 import com.example.domain.ParsedTaskDraft
 import com.example.domain.ScheduleFormatters
@@ -116,33 +123,88 @@ class QuickAddActivity : ComponentActivity() {
             val aiCoreStatus by aiCoreEngine.status.collectAsStateWithLifecycle()
             val scope = rememberCoroutineScope()
             var missingTasksDraft by remember { mutableStateOf<ParsedTaskDraft?>(null) }
+            var pendingApiDraft by remember { mutableStateOf<ParsedTaskDraft?>(null) }
+            var pendingApiTarget by remember { mutableStateOf<ResolvedHandoffTarget?>(null) }
 
-            fun completeCalendarHandoff(calDraft: ParsedTaskDraft) {
-                val outcome = GoogleWorkspaceLauncher.launchCalendarInsert(this, calDraft)
-                TempoLogBuffer.log("QuickAdd", "Sent CALENDAR (engine=${calDraft.engineSource}) -> $outcome")
+            fun toastAndFinish(outcome: LaunchOutcome) {
                 val msg = when (outcome) {
                     LaunchOutcome.OpenedNativeCalendar -> getString(R.string.msg_opened_calendar)
                     LaunchOutcome.OpenedWebCalendar -> getString(R.string.msg_opened_calendar_web)
                     LaunchOutcome.OpenedNativeTasks -> getString(R.string.msg_opened_tasks)
                     LaunchOutcome.OpenedWebTasks -> getString(R.string.msg_opened_tasks_web)
+                    LaunchOutcome.OpenedTaskAction -> getString(R.string.msg_opened_task_action)
+                    LaunchOutcome.AddedViaTasksApi -> getString(R.string.msg_added_tasks_api)
+                    LaunchOutcome.AddedViaCalendarApi -> getString(R.string.msg_added_calendar_api)
+                    LaunchOutcome.NeedsGoogleAuth -> getString(R.string.google_account_needed)
+                    is LaunchOutcome.ApiError -> "${getString(R.string.msg_api_error)} (${outcome.message})"
                     LaunchOutcome.CopiedFallback -> getString(R.string.msg_copied_task)
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 finish()
             }
 
+            fun completeCalendarHandoff(calDraft: ParsedTaskDraft) {
+                val outcome = GoogleWorkspaceLauncher.launchCalendarInsert(this, calDraft)
+                TempoLogBuffer.log("QuickAdd", "Sent CALENDAR (engine=${calDraft.engineSource}) -> $outcome")
+                toastAndFinish(outcome)
+            }
+
             fun completeTasksHandoff(taskDraft: ParsedTaskDraft) {
                 val outcome = GoogleWorkspaceLauncher.launchGoogleTasksHandoff(this, taskDraft)
                 TempoLogBuffer.log("QuickAdd", "Sent TASKS (engine=${taskDraft.engineSource}) -> $outcome")
-                val msg = when (outcome) {
-                    LaunchOutcome.OpenedNativeCalendar -> getString(R.string.msg_opened_calendar)
-                    LaunchOutcome.OpenedWebCalendar -> getString(R.string.msg_opened_calendar_web)
-                    LaunchOutcome.OpenedNativeTasks -> getString(R.string.msg_opened_tasks)
-                    LaunchOutcome.OpenedWebTasks -> getString(R.string.msg_opened_tasks_web)
-                    LaunchOutcome.CopiedFallback -> getString(R.string.msg_copied_task)
+                toastAndFinish(outcome)
+            }
+
+            suspend fun executeApiCall(
+                token: String,
+                draft: ParsedTaskDraft,
+                target: ResolvedHandoffTarget,
+            ) {
+                val result = if (target == ResolvedHandoffTarget.GOOGLE_TASKS_API) {
+                    GoogleWorkspaceApiClient.createTask(token, draft)
+                } else {
+                    GoogleWorkspaceApiClient.createCalendarEvent(token, draft)
                 }
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                finish()
+                when (result) {
+                    GoogleApiResult.Success -> toastAndFinish(
+                        if (target == ResolvedHandoffTarget.GOOGLE_TASKS_API) {
+                            LaunchOutcome.AddedViaTasksApi
+                        } else {
+                            LaunchOutcome.AddedViaCalendarApi
+                        },
+                    )
+                    GoogleApiResult.Unauthorized -> {
+                        prefsRepo.setGoogleAccountConnected(false)
+                        toastAndFinish(LaunchOutcome.NeedsGoogleAuth)
+                    }
+                    is GoogleApiResult.Error -> toastAndFinish(LaunchOutcome.ApiError(result.message))
+                }
+            }
+
+            val consentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartIntentSenderForResult(),
+            ) { result ->
+                if (result.resultCode != Activity.RESULT_OK) {
+                    pendingApiDraft = null
+                    pendingApiTarget = null
+                    val details = GoogleWorkspaceApiClient.extractAuthFailureDetails(this, result.resultCode, result.data)
+                    TempoLogBuffer.log("QuickAdd", "GoogleAuth consent failed/canceled: $details")
+                    toastAndFinish(LaunchOutcome.ApiError(details))
+                    return@rememberLauncherForActivityResult
+                }
+                val token = GoogleWorkspaceApiClient.extractTokenFromResult(this, result.data)
+                val draft = pendingApiDraft
+                val target = pendingApiTarget
+                pendingApiDraft = null
+                pendingApiTarget = null
+                if (!token.isNullOrBlank() && draft != null && target != null) {
+                    scope.launch {
+                        prefsRepo.setGoogleAccountConnected(true)
+                        executeApiCall(token, draft, target)
+                    }
+                } else {
+                    toastAndFinish(LaunchOutcome.NeedsGoogleAuth)
+                }
             }
 
             val darkTheme = when (prefs.themeMode) {
@@ -163,24 +225,63 @@ class QuickAddActivity : ComponentActivity() {
                                 prefsRepo.addRecentPhrase(phrase)
                             }
                         }
+                        val target = GoogleWorkspaceLauncher.resolveHandoffTarget(
+                            draft = draft,
+                            mode = prefs.handoffMode,
+                            googleTasksEnabled = prefs.googleTasksEnabled,
+                        )
                         if (prefs.shouldSimulateActions) {
                             TempoLogBuffer.log(
                                 "QuickAdd",
-                                "Dev mode simulated ${draft.destination} (engine=${draft.engineSource}) for \"${draft.title}\"",
+                                "Dev mode simulated $target (engine=${draft.engineSource}) for \"${draft.title}\"",
                             )
-                            val base = when (draft.destination) {
-                                TaskDestination.CALENDAR -> getString(R.string.msg_dev_mode_calendar)
-                                TaskDestination.TASKS -> getString(R.string.msg_dev_mode_tasks)
+                            val base = when (target) {
+                                ResolvedHandoffTarget.CALENDAR_INTENT -> getString(R.string.msg_dev_mode_calendar)
+                                ResolvedHandoffTarget.TASKS_SHARE_INTENT -> getString(R.string.msg_dev_mode_tasks)
+                                ResolvedHandoffTarget.SPECIAL_TASK_ACTION_INTENT -> getString(R.string.msg_dev_mode_task_action)
+                                ResolvedHandoffTarget.GOOGLE_TASKS_API -> getString(R.string.msg_dev_mode_tasks_api)
+                                ResolvedHandoffTarget.GOOGLE_CALENDAR_API -> getString(R.string.msg_dev_mode_calendar_api)
                             }
                             Toast.makeText(this, "$base — \"${draft.title}\"", Toast.LENGTH_SHORT).show()
                             finish()
-                        } else if (draft.destination == TaskDestination.TASKS && !GoogleWorkspaceLauncher.isTasksAppInstalled(this)) {
-                            TempoLogBuffer.log("QuickAdd", "Google Tasks not installed — prompting user")
-                            missingTasksDraft = draft
-                        } else if (draft.destination == TaskDestination.CALENDAR) {
-                            completeCalendarHandoff(draft)
-                        } else {
-                            completeTasksHandoff(draft)
+                            return@QuickAddOverlay
+                        }
+                        when (target) {
+                            ResolvedHandoffTarget.CALENDAR_INTENT -> completeCalendarHandoff(draft)
+                            ResolvedHandoffTarget.TASKS_SHARE_INTENT -> {
+                                if (!GoogleWorkspaceLauncher.isTasksAppInstalled(this)) {
+                                    TempoLogBuffer.log("QuickAdd", "Google Tasks not installed — prompting user")
+                                    missingTasksDraft = draft
+                                } else {
+                                    completeTasksHandoff(draft)
+                                }
+                            }
+                            ResolvedHandoffTarget.SPECIAL_TASK_ACTION_INTENT -> {
+                                val outcome = GoogleWorkspaceLauncher.launchSpecialTaskAction(this, draft)
+                                TempoLogBuffer.log("QuickAdd", "Special task action -> $outcome")
+                                toastAndFinish(outcome)
+                            }
+                            ResolvedHandoffTarget.GOOGLE_TASKS_API,
+                            ResolvedHandoffTarget.GOOGLE_CALENDAR_API -> {
+                                scope.launch {
+                                    when (val auth = GoogleWorkspaceApiClient.authorize(this@QuickAddActivity)) {
+                                        is GoogleAuthState.Authorized -> {
+                                            prefsRepo.setGoogleAccountConnected(true)
+                                            executeApiCall(auth.accessToken, draft, target)
+                                        }
+                                        is GoogleAuthState.NeedsConsent -> {
+                                            pendingApiDraft = draft
+                                            pendingApiTarget = target
+                                            runCatching {
+                                                consentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
+                                            }
+                                        }
+                                        is GoogleAuthState.Failed -> {
+                                            toastAndFinish(LaunchOutcome.ApiError(auth.message))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     },
                 )
@@ -196,7 +297,7 @@ class QuickAddActivity : ComponentActivity() {
                                 onClick = {
                                     missingTasksDraft = null
                                     scope.launch {
-                                        prefsRepo.setDefaultDestination(DefaultDestinationPref.CALENDAR)
+                                        prefsRepo.setGoogleTasksEnabled(false)
                                     }
                                     completeCalendarHandoff(pendingMissing.copy(destination = TaskDestination.CALENDAR))
                                 },
@@ -283,8 +384,32 @@ private fun QuickAddOverlay(
         }
     }
 
-    val effectiveDestination = manualDestination ?: parsedPreview?.destination ?: TaskDestination.TASKS
-    val isCalendar = effectiveDestination == TaskDestination.CALENDAR
+    val effectiveDraft = parsedPreview?.let {
+        if (manualDestination != null) it.copy(destination = manualDestination!!) else it
+    }
+    val effectiveHandoff = effectiveDraft?.let {
+        GoogleWorkspaceLauncher.describeHandoff(
+            draft = it,
+            mode = preferences.handoffMode,
+            googleTasksEnabled = preferences.googleTasksEnabled,
+        )
+    }
+    val effectiveDestination = if (!preferences.googleTasksEnabled) {
+        TaskDestination.CALENDAR
+    } else {
+        manualDestination ?: parsedPreview?.destination ?: TaskDestination.TASKS
+    }
+    val isCalendar = !preferences.googleTasksEnabled ||
+        (effectiveHandoff?.isCalendarStyle ?: (effectiveDestination == TaskDestination.CALENDAR))
+    val toggleLabel = when {
+        !preferences.googleTasksEnabled -> "Calendar event"
+        effectiveHandoff?.target == ResolvedHandoffTarget.CALENDAR_INTENT ||
+            effectiveHandoff?.target == ResolvedHandoffTarget.GOOGLE_CALENDAR_API -> "Calendar event"
+        effectiveHandoff?.target == ResolvedHandoffTarget.SPECIAL_TASK_ACTION_INTENT -> "Task (exp)"
+        effectiveHandoff?.target == ResolvedHandoffTarget.TASKS_SHARE_INTENT ||
+            effectiveHandoff?.target == ResolvedHandoffTarget.GOOGLE_TASKS_API -> "Task"
+        else -> if (isCalendar) "Calendar event" else "Task"
+    }
 
     val previewHint = remember(parsedPreview, isCalendar) {
         val draft = parsedPreview ?: return@remember null
@@ -396,6 +521,7 @@ private fun QuickAddOverlay(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Surface(
+                            enabled = preferences.googleTasksEnabled,
                             onClick = {
                                 manualDestination = if (isCalendar) TaskDestination.TASKS else TaskDestination.CALENDAR
                             },
@@ -415,7 +541,7 @@ private fun QuickAddOverlay(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = if (isCalendar) "Calendar event" else "Task",
+                                    text = toggleLabel,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = if (isCalendar) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                                 )

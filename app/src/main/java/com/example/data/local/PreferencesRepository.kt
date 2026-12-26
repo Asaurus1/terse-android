@@ -8,8 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.domain.DefaultDestinationPref
 import com.example.domain.EngineModePref
+import com.example.domain.TaskHandoffMode
 import com.example.domain.TempoPreferences
 import com.example.domain.ThemeModePref
 import kotlinx.coroutines.flow.Flow
@@ -19,7 +19,6 @@ private val Context.tempoDataStore: DataStore<Preferences> by preferencesDataSto
 
 class PreferencesRepository(private val context: Context) {
     private object Keys {
-        val DEFAULT_DESTINATION = stringPreferencesKey("default_destination")
         val DEFAULT_DURATION = intPreferencesKey("default_duration")
         val MORNING_HOUR = intPreferencesKey("morning_hour")
         val AFTERNOON_HOUR = intPreferencesKey("afternoon_hour")
@@ -29,6 +28,10 @@ class PreferencesRepository(private val context: Context) {
         val SIMULATE_ACTIONS = booleanPreferencesKey("simulate_actions_enabled")
         val BOTTOM_LAYOUT = booleanPreferencesKey("bottom_layout_enabled")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val HANDOFF_MODE = stringPreferencesKey("handoff_mode")
+        val GOOGLE_TASKS_ENABLED = booleanPreferencesKey("google_tasks_enabled")
+        val EXPERIMENTAL_DATED_TASKS = booleanPreferencesKey("experimental_dated_tasks_enabled")
+        val GOOGLE_ACCOUNT_CONNECTED = booleanPreferencesKey("google_account_connected")
         val RECENT_PHRASES = stringPreferencesKey("recent_phrases_json")
     }
 
@@ -39,9 +42,6 @@ class PreferencesRepository(private val context: Context) {
 
     val preferencesFlow: Flow<TempoPreferences> = context.tempoDataStore.data.map { prefs ->
         TempoPreferences(
-            defaultDestination = prefs[Keys.DEFAULT_DESTINATION]
-                ?.let { runCatching { DefaultDestinationPref.valueOf(it) }.getOrNull() }
-                ?: DefaultDestinationPref.SMART,
             defaultDurationMinutes = prefs[Keys.DEFAULT_DURATION] ?: 30,
             morningHour = prefs[Keys.MORNING_HOUR] ?: 9,
             afternoonHour = prefs[Keys.AFTERNOON_HOUR] ?: 14,
@@ -55,6 +55,12 @@ class PreferencesRepository(private val context: Context) {
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { runCatching { ThemeModePref.valueOf(it) }.getOrNull() }
                 ?: ThemeModePref.SYSTEM,
+            handoffMode = prefs[Keys.HANDOFF_MODE]
+                ?.let { runCatching { TaskHandoffMode.valueOf(it) }.getOrNull() }
+                ?: TaskHandoffMode.CALENDAR_FOR_DATED,
+            googleTasksEnabled = prefs[Keys.GOOGLE_TASKS_ENABLED] ?: true,
+            experimentalDatedTasksEnabled = prefs[Keys.EXPERIMENTAL_DATED_TASKS] ?: false,
+            googleAccountConnected = prefs[Keys.GOOGLE_ACCOUNT_CONNECTED] ?: false,
         )
     }
 
@@ -91,10 +97,6 @@ class PreferencesRepository(private val context: Context) {
         return arr.toString()
     }
 
-    suspend fun setDefaultDestination(pref: DefaultDestinationPref) {
-        context.tempoDataStore.edit { it[Keys.DEFAULT_DESTINATION] = pref.name }
-    }
-
     suspend fun setDefaultDuration(minutes: Int) {
         context.tempoDataStore.edit { it[Keys.DEFAULT_DURATION] = minutes }
     }
@@ -125,5 +127,41 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeModePref) {
         context.tempoDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setGoogleTasksEnabled(enabled: Boolean) {
+        context.tempoDataStore.edit { it[Keys.GOOGLE_TASKS_ENABLED] = enabled }
+    }
+
+    suspend fun setExperimentalDatedTasksEnabled(enabled: Boolean) {
+        context.tempoDataStore.edit { prefs ->
+            prefs[Keys.EXPERIMENTAL_DATED_TASKS] = enabled
+            if (prefs[Keys.HANDOFF_MODE] != TaskHandoffMode.GOOGLE_ACCOUNT.name) {
+                prefs[Keys.HANDOFF_MODE] = if (enabled) {
+                    TaskHandoffMode.TASK_ACTION_BETA.name
+                } else {
+                    TaskHandoffMode.CALENDAR_FOR_DATED.name
+                }
+            }
+        }
+    }
+
+    suspend fun setGoogleAccountApisEnabled(enabled: Boolean) {
+        context.tempoDataStore.edit { prefs ->
+            if (enabled) {
+                prefs[Keys.HANDOFF_MODE] = TaskHandoffMode.GOOGLE_ACCOUNT.name
+            } else {
+                val betaEnabled = prefs[Keys.EXPERIMENTAL_DATED_TASKS] ?: false
+                prefs[Keys.HANDOFF_MODE] = if (betaEnabled) {
+                    TaskHandoffMode.TASK_ACTION_BETA.name
+                } else {
+                    TaskHandoffMode.CALENDAR_FOR_DATED.name
+                }
+            }
+        }
+    }
+
+    suspend fun setGoogleAccountConnected(connected: Boolean) {
+        context.tempoDataStore.edit { it[Keys.GOOGLE_ACCOUNT_CONNECTED] = connected }
     }
 }

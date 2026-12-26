@@ -75,10 +75,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.integration.GoogleWorkspaceLauncher
+import com.example.data.integration.ResolvedHandoffTarget
 import com.example.domain.ParsedTaskDraft
 import com.example.domain.RecurrenceRule
 import com.example.domain.ScheduleFormatters
 import com.example.domain.TaskDestination
+import com.example.domain.TaskHandoffMode
 import com.example.domain.TempoPreferences
 import com.example.ui.components.DestinationSegmentToggle
 import com.example.ui.components.TempoDatePickerDialog
@@ -257,10 +260,15 @@ fun CaptureScreen(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            val isCal = livePreview.destination == TaskDestination.CALENDAR
+                                            val handoff = GoogleWorkspaceLauncher.describeHandoff(
+                                                draft = livePreview,
+                                                mode = preferences.handoffMode,
+                                                googleTasksEnabled = preferences.googleTasksEnabled,
+                                            )
+                                            val isCal = handoff.isCalendarStyle
                                             TokenChip(
                                                 icon = if (isCal) Icons.Outlined.CalendarMonth else Icons.Outlined.TaskAlt,
-                                                label = if (isCal) "Calendar" else "Tasks",
+                                                label = handoff.label,
                                                 containerColor = if (isCal) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
                                                 contentColor = if (isCal) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                                                 isShimmering = isRefiningPreview,
@@ -382,7 +390,13 @@ fun CaptureScreen(
                                         Text(stringResource(R.string.capture_action_edit))
                                     }
 
-                                    val scheduleIsCalendar = livePreview?.destination == TaskDestination.CALENDAR
+                                    val scheduleIsCalendar = livePreview?.let {
+                                        GoogleWorkspaceLauncher.describeHandoff(
+                                            draft = it,
+                                            mode = preferences.handoffMode,
+                                            googleTasksEnabled = preferences.googleTasksEnabled,
+                                        ).isCalendarStyle
+                                    } ?: !preferences.googleTasksEnabled
                                     Button(
                                         onClick = onQuickScheduleClick,
                                         enabled = inputText.isNotBlank() && !isParsing,
@@ -476,6 +490,8 @@ fun CaptureScreen(
         if (activeDraft != null) {
             ParsedDraftCard(
                 draft = activeDraft,
+                handoffMode = preferences.handoffMode,
+                googleTasksEnabled = preferences.googleTasksEnabled,
                 onUpdate = onUpdateDraft,
                 onPickDate = { showDatePicker = true },
                 onPickTime = { showTimePicker = true },
@@ -558,13 +574,21 @@ fun CaptureScreen(
 @Composable
 private fun ParsedDraftCard(
     draft: ParsedTaskDraft,
+    handoffMode: TaskHandoffMode,
+    googleTasksEnabled: Boolean,
     onUpdate: ((ParsedTaskDraft) -> ParsedTaskDraft) -> Unit,
     onPickDate: () -> Unit,
     onPickTime: () -> Unit,
     onDismiss: () -> Unit,
     onCommit: (TaskDestination) -> Unit,
 ) {
-    val isCalendar = draft.destination == TaskDestination.CALENDAR
+    val handoff = GoogleWorkspaceLauncher.describeHandoff(
+        draft = draft,
+        mode = handoffMode,
+        googleTasksEnabled = googleTasksEnabled,
+    )
+    val isCalendar = handoff.isCalendarStyle
+    val isTaskExp = handoff.target == ResolvedHandoffTarget.SPECIAL_TASK_ACTION_INTENT
     val primaryBtnColor = if (isCalendar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
     val onPrimaryBtnColor = if (isCalendar) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary
 
@@ -597,10 +621,29 @@ private fun ParsedDraftCard(
                 )
             }
 
-            DestinationSegmentToggle(
-                selected = draft.destination,
-                onSelect = { dest -> onUpdate { it.copy(destination = dest) } },
-            )
+            if (googleTasksEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DestinationSegmentToggle(
+                        selected = if (isCalendar) TaskDestination.CALENDAR else TaskDestination.TASKS,
+                        tasksLabel = if (isTaskExp) "Task (exp)" else "Tasks",
+                        onSelect = { dest -> onUpdate { it.copy(destination = dest) } },
+                    )
+                    val routingHintRes = when {
+                        isTaskExp -> R.string.handoff_hint_task_exp
+                        handoff.target == ResolvedHandoffTarget.CALENDAR_INTENT &&
+                            draft.destination == TaskDestination.TASKS &&
+                            draft.date != null -> R.string.handoff_hint_calendar_keeps_date
+                        else -> null
+                    }
+                    if (routingHintRes != null) {
+                        Text(
+                            text = stringResource(routingHintRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = draft.title,

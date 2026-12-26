@@ -2,7 +2,6 @@ package com.example.data.ai
 
 import android.util.Log
 import com.example.domain.AiCoreStatus
-import com.example.domain.DefaultDestinationPref
 import com.example.domain.EngineModePref
 import com.example.domain.ParseEngineSource
 import com.example.domain.ParsedTaskDraft
@@ -170,7 +169,8 @@ class AiCoreTaskEngine {
             return baseline
         }
         return try {
-            val prompt = buildGeminiNanoPrompt(trimmed, prefs, now)
+            val dateCandidates = LocalTaskParser.extractAllDateCandidates(trimmed, now.toLocalDate())
+            val prompt = buildGeminiNanoPrompt(trimmed, prefs, now, dateCandidates)
             val request = GenerateContentRequest.Builder(TextPart(prompt)).apply {
                 temperature = 0.1f
                 topK = 10
@@ -179,9 +179,18 @@ class AiCoreTaskEngine {
 
             val response = client.generateContent(request)
             val rawText = response.candidates.firstOrNull()?.text.orEmpty()
-            val parsed = parseJsonIntoDraft(rawText, trimmed, baseline, prefs)
+            val parsed = parseJsonIntoDraft(rawText, trimmed, baseline, prefs, dateCandidates)
             if (parsed != null) {
-                TempoLogBuffer.log("Parse", "Engine=GeminiNano -> ${summarizeDraft(parsed)} in ${System.currentTimeMillis() - startMs}ms")
+                val candSummary = if (dateCandidates.isEmpty()) "none" else dateCandidates.joinToString(", ") {
+                    val tag = if (it.isPossessive) " (possessive)" else ""
+                    "${it.phrase}=${it.date}$tag"
+                }
+                val rawDate = runCatching {
+                    val s = rawText.indexOf('{')
+                    val e = rawText.lastIndexOf('}')
+                    if (s >= 0 && e > s) JSONObject(rawText.substring(s, e + 1)).optCleanString("date") else null
+                }.getOrNull()
+                TempoLogBuffer.log("Parse", "Engine=GeminiNano (candidates=[$candSummary], nanoDate=$rawDate) -> ${summarizeDraft(parsed)} in ${System.currentTimeMillis() - startMs}ms")
                 parsed
             } else {
                 TempoLogBuffer.log("Parse", "Engine=LocalParser (GeminiNano JSON invalid: ${rawText.take(80)}) -> ${summarizeDraft(baseline)} in ${System.currentTimeMillis() - startMs}ms")
@@ -218,25 +227,40 @@ class AiCoreTaskEngine {
         input: String,
         prefs: TempoPreferences,
         now: LocalDateTime,
+        dateCandidates: List<LocalTaskParser.DateCandidate> = emptyList(),
     ): String {
         val dateIso = now.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
         val timeIso = now.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
         val dayName = now.dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }
         val zone = ZoneId.systemDefault().id
-        val defaultDest = when (prefs.defaultDestination) {
-            DefaultDestinationPref.CALENDAR -> "CALENDAR"
-            DefaultDestinationPref.TASKS -> "TASKS"
-            DefaultDestinationPref.SMART -> "CALENDAR if a duration or time range is given, otherwise TASKS"
+        val defaultDest = if (prefs.googleTasksEnabled) {
+            "CALENDAR if a duration or time range is given, otherwise TASKS"
+        } else {
+            "CALENDAR"
         }
+        val candidatesLine = if (dateCandidates.isEmpty()) {
+            "Date candidates found in input: none (only set \"date\" if the input clearly mentions a date or time)"
+        } else {
+            val formatted = dateCandidates.joinToString(", ") {
+                if (it.isPossessive) "\"${it.phrase}\"=${it.date} (possessive — part of title, NOT the due date)"
+                else "\"${it.phrase}\"=${it.date}"
+            }
+            "Date candidates found in input: $formatted (pick the scheduling date, NOT a date describing the title; keep descriptive dates in \"title\")"
+        }
+        val exampleTitleDate = now.toLocalDate().plusDays(6)
+        val exampleScheduleDate = now.toLocalDate().plusDays(3)
+        val exampleTitleDay = exampleTitleDate.dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }
+        val exampleScheduleDay = exampleScheduleDate.dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }
 
         return """
 Extract a single task or calendar event as compact JSON only. No markdown or prose.
 ## Context
 Now: $dayName $dateIso $timeIso ($zone)
 Defaults: duration=${prefs.defaultDurationMinutes}m, morning=${prefs.morningHour}:00, afternoon=${prefs.afternoonHour}:00, evening=${prefs.eveningHour}:00, destination=$defaultDest
+$candidatesLine
 ## Output Keys
 {"title":string,"date":"YYYY-MM-DD" or null,"time":"HH:mm" or null,"allDay":bool,"hasDuration":bool,"durationMinutes":int,"destination":"CALENDAR"|"TASKS","recurrence":"NONE"|"DAILY"|"WEEKDAYS"|"WEEKLY"|"MONTHLY"|"YEARLY","notes":string}
-Rules: Use "" (empty string) for "notes" when no extra notes or location are given; never output null or the word "null" for "notes".
+Rules: Use "" (empty string) for "notes" when no extra notes or location are given; never output null or the word "null" for "notes". Use null for "date" when no date or time is mentioned; never guess a date. Use null for "time", true for "allDay" (when dated) or false (when undated), and false for "hasDuration" when no time of day or duration is given; never use "00:00" as a placeholder time.
 ## Examples
 Input: Some event at 9 for an hour
 Output: {"title":"Some event","date":"$dateIso","time":"09:00","allDay":false,"hasDuration":true,"durationMinutes":60,"destination":"CALENDAR","recurrence":"NONE","notes":""}
@@ -244,6 +268,12 @@ Input: Some event at 9-10:30am
 Output: {"title":"Some event","date":"$dateIso","time":"09:00","allDay":false,"hasDuration":true,"durationMinutes":90,"destination":"CALENDAR","recurrence":"NONE","notes":""}
 Input: Call Maya tomorrow at 3pm
 Output: {"title":"Call Maya","date":"${now.toLocalDate().plusDays(1)}","time":"15:00","allDay":false,"hasDuration":false,"durationMinutes":${prefs.defaultDurationMinutes},"destination":"TASKS","recurrence":"NONE","notes":""}
+Input: Buy milk tomorrow
+Output: {"title":"Buy milk","date":"${now.toLocalDate().plusDays(1)}","time":null,"allDay":true,"hasDuration":false,"durationMinutes":${prefs.defaultDurationMinutes},"destination":"TASKS","recurrence":"NONE","notes":""}
+Input: Prep for $exampleTitleDay's review on $exampleScheduleDay
+Output: {"title":"Prep for $exampleTitleDay's review","date":"$exampleScheduleDate","time":null,"allDay":true,"hasDuration":false,"durationMinutes":${prefs.defaultDurationMinutes},"destination":"TASKS","recurrence":"NONE","notes":""}
+Input: Buy milk
+Output: {"title":"Buy milk","date":null,"time":null,"allDay":false,"hasDuration":false,"durationMinutes":${prefs.defaultDurationMinutes},"destination":"TASKS","recurrence":"NONE","notes":""}
 ## Task
 Input: $input
 Output:
@@ -261,6 +291,7 @@ Output:
         rawInput: String,
         fallback: ParsedTaskDraft,
         prefs: TempoPreferences,
+        dateCandidates: List<LocalTaskParser.DateCandidate>,
     ): ParsedTaskDraft? {
         val start = rawOutput.indexOf('{')
         val end = rawOutput.lastIndexOf('}')
@@ -270,18 +301,34 @@ Output:
             val title = json.optCleanString("title") ?: fallback.title
             val dateStr = json.optCleanString("date")
             val timeStr = json.optCleanString("time")
-            val date = dateStr?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: fallback.date
-            val time = timeStr?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
-            val allDay = if (json.has("allDay")) json.optBoolean("allDay", time == null) else (time == null)
-            val hasDuration = if (json.has("hasDuration")) json.optBoolean("hasDuration", fallback.hasExplicitDuration) else fallback.hasExplicitDuration
+            val parsedNanoDate = dateStr?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            val date = sanitizeNanoDate(
+                nanoDate = parsedNanoDate,
+                fallbackDate = fallback.date,
+                dateCandidates = dateCandidates,
+            )
+            val rawTime = timeStr?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+            val rawAllDay = if (json.has("allDay")) json.optBoolean("allDay", rawTime == null) else (rawTime == null)
+            val rawHasDuration = if (json.has("hasDuration")) json.optBoolean("hasDuration", fallback.hasExplicitDuration) else fallback.hasExplicitDuration
+            val sanitized = sanitizeNanoSchedule(
+                rawInput = rawInput,
+                nanoTime = rawTime,
+                nanoAllDay = rawAllDay,
+                nanoHasDuration = rawHasDuration,
+                fallback = fallback,
+            )
+            val time = sanitized.time
+            val allDay = if (date == null && time == null) false else sanitized.isAllDay
+            val hasDuration = sanitized.hasExplicitDuration
             val duration = json.optInt("durationMinutes", prefs.defaultDurationMinutes).coerceIn(5, 720)
             val destStr = (json.optCleanString("destination") ?: fallback.destination.name).uppercase()
             val destination = if (destStr == "CALENDAR") TaskDestination.CALENDAR else TaskDestination.TASKS
             val recStr = (json.optCleanString("recurrence") ?: fallback.recurrence.name).uppercase()
             val recurrence = runCatching { RecurrenceRule.valueOf(recStr) }.getOrDefault(fallback.recurrence)
-            val notes = json.optCleanString("notes")
-                ?.takeUnless { it.equals("none", ignoreCase = true) }
-                ?: fallback.notes.takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+            val notes = sanitizeNanoNotes(
+                nanoNotes = json.optCleanString("notes"),
+                fallback = fallback,
+            )
 
             ParsedTaskDraft(
                 rawInput = rawInput,
@@ -306,5 +353,95 @@ Output:
         runCatching { model?.close() }
         model = null
         warmedUp = false
+    }
+
+    companion object {
+        private val explicitMidnightRegex = Regex("""\b(midnight|0{1,2}:00|12(?::00)?\s*a(?:m|\.?m\.?)?)\b""", RegexOption.IGNORE_CASE)
+        private val explicitDurationHintRegex = Regex("""\b(for\s+\d|for\s+an?\s+hour|\d+\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours))\b|\d{1,2}(?::\d{2})?\s*(?:am|pm|a|p)?\s*[-–]\s*\d{1,2}""", RegexOption.IGNORE_CASE)
+
+        internal data class SanitizedSchedule(
+            val time: LocalTime?,
+            val isAllDay: Boolean,
+            val hasExplicitDuration: Boolean,
+        )
+
+        /**
+         * Date resolution strategy:
+         * - Single unambiguous non-possessive scheduling date (e.g. "tomorrow" in
+         *   "Review next monday's slides tomorrow", or "next Tuesday" in "feed the fish next Tuesday"):
+         *   trust deterministic calendar math so Nano cannot botch relative dates or grab a
+         *   possessive modifier describing the title.
+         * - Multiple non-possessive candidates: trust Nano's semantic choice (all resolved dates
+         *   were injected into the prompt).
+         * - Zero non-possessive local matches (gray area like "feed fish at 230", "buy milk", or
+         *   possessive-only prompts): trust Nano's output directly.
+         */
+        internal fun sanitizeNanoDate(
+            nanoDate: LocalDate?,
+            fallbackDate: LocalDate?,
+            dateCandidates: List<LocalTaskParser.DateCandidate>,
+        ): LocalDate? {
+            val schedulingCandidates = dateCandidates.filterNot { it.isPossessive }
+            if (schedulingCandidates.size == 1) {
+                return schedulingCandidates.first().date
+            }
+            if (dateCandidates.size == 1 && fallbackDate != null) {
+                return dateCandidates.first().date
+            }
+            return nanoDate
+        }
+
+        /**
+         * Drops "none"/"null" placeholders and date/time phrases that Gemini Nano occasionally
+         * copies into the notes field (e.g. notes="next Tuesday").
+         */
+        internal fun sanitizeNanoNotes(
+            nanoNotes: String?,
+            fallback: ParsedTaskDraft,
+        ): String {
+            val cleaned = nanoNotes?.trim().orEmpty()
+            if (cleaned.isEmpty() ||
+                cleaned.equals("none", ignoreCase = true) ||
+                cleaned.equals("null", ignoreCase = true)
+            ) {
+                return fallback.notes.takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+            }
+            val matchesTokenOnly = fallback.matchedTokens.any { token ->
+                cleaned.equals(token.trim(), ignoreCase = true) ||
+                    cleaned.equals(token.removePrefix("@").trim(), ignoreCase = true)
+            }
+            if (matchesTokenOnly && fallback.notes.isBlank()) {
+                return ""
+            }
+            return cleaned
+        }
+
+        /**
+         * Guards against Gemini Nano emitting placeholder "00:00" / allDay=false / hasDuration=true
+         * when the user prompt did not actually specify midnight or a duration.
+         */
+        internal fun sanitizeNanoSchedule(
+            rawInput: String,
+            nanoTime: LocalTime?,
+            nanoAllDay: Boolean,
+            nanoHasDuration: Boolean,
+            fallback: ParsedTaskDraft,
+        ): SanitizedSchedule {
+            val isPlaceholderMidnight = fallback.isAllDay &&
+                nanoTime == LocalTime.MIDNIGHT &&
+                !explicitMidnightRegex.containsMatchIn(rawInput)
+            val isAllDay = nanoAllDay || nanoTime == null || isPlaceholderMidnight
+            val time = if (isAllDay) null else nanoTime
+            val hasExplicitDuration = if (nanoHasDuration && !fallback.hasExplicitDuration && !explicitDurationHintRegex.containsMatchIn(rawInput)) {
+                false
+            } else {
+                nanoHasDuration
+            }
+            return SanitizedSchedule(
+                time = time,
+                isAllDay = isAllDay,
+                hasExplicitDuration = hasExplicitDuration,
+            )
+        }
     }
 }

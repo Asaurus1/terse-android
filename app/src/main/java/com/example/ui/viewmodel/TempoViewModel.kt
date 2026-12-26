@@ -1,21 +1,28 @@
 package com.example.ui.viewmodel
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.data.ai.AiCoreTaskEngine
 import com.example.data.ai.LocalTaskParser
 import com.example.data.ai.TempoLogBuffer
+import com.example.data.integration.GoogleApiResult
+import com.example.data.integration.GoogleAuthState
+import com.example.data.integration.GoogleWorkspaceApiClient
 import com.example.data.integration.GoogleWorkspaceLauncher
 import com.example.data.integration.LaunchOutcome
+import com.example.data.integration.ResolvedHandoffTarget
 import com.example.data.local.PreferencesRepository
 import com.example.domain.AiCoreStatus
-import com.example.domain.DefaultDestinationPref
 import com.example.domain.EngineModePref
 import com.example.domain.ParsedTaskDraft
 import com.example.domain.TaskDestination
+import com.example.domain.TaskHandoffMode
 import com.example.domain.TempoPreferences
 import com.example.domain.ThemeModePref
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +85,12 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _showTasksMissingDialog = MutableStateFlow(false)
     val showTasksMissingDialog: StateFlow<Boolean> = _showTasksMissingDialog.asStateFlow()
+
+    private val _authConsentEvents = MutableSharedFlow<IntentSender>(extraBufferCapacity = 2)
+    val authConsentEvents: SharedFlow<IntentSender> = _authConsentEvents.asSharedFlow()
+
+    private var pendingApiTarget: ResolvedHandoffTarget? = null
+    private var pendingApiDraft: ParsedTaskDraft? = null
 
     private var cachedAiKey: Pair<String, TempoPreferences>? = null
     private var cachedAiDraft: ParsedTaskDraft? = null
@@ -217,31 +230,178 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         draft: ParsedTaskDraft,
         targetDestination: TaskDestination,
     ) {
-        val phraseToRemember = draft.rawInput.ifBlank { draft.title }.trim()
+        val prefs = preferences.value
+        val routedDraft = draft.copy(destination = targetDestination)
+        val phraseToRemember = routedDraft.rawInput.ifBlank { routedDraft.title }.trim()
         if (phraseToRemember.isNotEmpty()) {
             viewModelScope.launch {
                 prefsRepo.addRecentPhrase(phraseToRemember)
             }
         }
-        if (preferences.value.shouldSimulateActions) {
-            TempoLogBuffer.log("Dispatch", "Dev mode simulated $targetDestination for \"${draft.title}\"")
-            emitDevScheduleNotice(context, targetDestination, draft.title)
-        } else {
-            if (targetDestination == TaskDestination.TASKS && !GoogleWorkspaceLauncher.isTasksAppInstalled(context)) {
-                TempoLogBuffer.log("Dispatch", "Google Tasks not installed — prompting user")
-                _tasksMissingPendingDraft.value = draft
-                _showTasksMissingDialog.value = true
-                return
-            }
-            val outcome = when (targetDestination) {
-                TaskDestination.CALENDAR -> GoogleWorkspaceLauncher.launchCalendarInsert(context, draft)
-                TaskDestination.TASKS -> GoogleWorkspaceLauncher.launchGoogleTasksHandoff(context, draft)
-            }
-            TempoLogBuffer.log("Dispatch", "Sent $targetDestination -> $outcome")
-            emitOutcomeNotice(outcome)
+        val target = GoogleWorkspaceLauncher.resolveHandoffTarget(
+            draft = routedDraft,
+            mode = prefs.handoffMode,
+            googleTasksEnabled = prefs.googleTasksEnabled,
+        )
+        TempoLogBuffer.log("Dispatch", "mode=${prefs.handoffMode} tasks=${prefs.googleTasksEnabled} dest=$targetDestination -> target=$target")
+
+        if (prefs.shouldSimulateActions) {
+            TempoLogBuffer.log("Dispatch", "Dev mode simulated $target for \"${routedDraft.title}\"")
+            emitDevScheduleNotice(context, target, routedDraft.title)
+            _inputText.value = ""
+            _activeDraft.value = null
+            return
         }
-        _inputText.value = ""
-        _activeDraft.value = null
+
+        when (target) {
+            ResolvedHandoffTarget.CALENDAR_INTENT -> {
+                val outcome = GoogleWorkspaceLauncher.launchCalendarInsert(context, routedDraft)
+                TempoLogBuffer.log("Dispatch", "Calendar intent -> $outcome")
+                emitOutcomeNotice(outcome)
+                _inputText.value = ""
+                _activeDraft.value = null
+            }
+            ResolvedHandoffTarget.TASKS_SHARE_INTENT -> {
+                if (!GoogleWorkspaceLauncher.isTasksAppInstalled(context)) {
+                    TempoLogBuffer.log("Dispatch", "Google Tasks not installed — prompting user")
+                    _tasksMissingPendingDraft.value = routedDraft
+                    _showTasksMissingDialog.value = true
+                    return
+                }
+                val outcome = GoogleWorkspaceLauncher.launchGoogleTasksHandoff(context, routedDraft)
+                TempoLogBuffer.log("Dispatch", "Tasks share -> $outcome")
+                emitOutcomeNotice(outcome)
+                _inputText.value = ""
+                _activeDraft.value = null
+            }
+            ResolvedHandoffTarget.SPECIAL_TASK_ACTION_INTENT -> {
+                val outcome = GoogleWorkspaceLauncher.launchSpecialTaskAction(context, routedDraft)
+                TempoLogBuffer.log("Dispatch", "Special task action -> $outcome")
+                emitOutcomeNotice(outcome)
+                _inputText.value = ""
+                _activeDraft.value = null
+            }
+            ResolvedHandoffTarget.GOOGLE_TASKS_API,
+            ResolvedHandoffTarget.GOOGLE_CALENDAR_API -> {
+                dispatchViaGoogleApi(context, routedDraft, target)
+            }
+        }
+    }
+
+    private fun dispatchViaGoogleApi(
+        context: Context,
+        draft: ParsedTaskDraft,
+        target: ResolvedHandoffTarget,
+    ) {
+        viewModelScope.launch {
+            _isParsing.value = true
+            when (val auth = GoogleWorkspaceApiClient.authorize(context)) {
+                is GoogleAuthState.Authorized -> {
+                    viewModelScope.launch { prefsRepo.setGoogleAccountConnected(true) }
+                    executeGoogleApiCall(auth.accessToken, draft, target)
+                }
+                is GoogleAuthState.NeedsConsent -> {
+                    pendingApiDraft = draft
+                    pendingApiTarget = target
+                    _authConsentEvents.tryEmit(auth.intentSender)
+                }
+                is GoogleAuthState.Failed -> {
+                    TempoLogBuffer.log("GoogleAuth", "Failed: ${auth.message}")
+                    emitOutcomeNotice(LaunchOutcome.ApiError(auth.message))
+                }
+            }
+            _isParsing.value = false
+        }
+    }
+
+    private suspend fun executeGoogleApiCall(
+        accessToken: String,
+        draft: ParsedTaskDraft,
+        target: ResolvedHandoffTarget,
+    ) {
+        val result = if (target == ResolvedHandoffTarget.GOOGLE_TASKS_API) {
+            GoogleWorkspaceApiClient.createTask(accessToken, draft)
+        } else {
+            GoogleWorkspaceApiClient.createCalendarEvent(accessToken, draft)
+        }
+        when (result) {
+            GoogleApiResult.Success -> {
+                val outcome = if (target == ResolvedHandoffTarget.GOOGLE_TASKS_API) {
+                    LaunchOutcome.AddedViaTasksApi
+                } else {
+                    LaunchOutcome.AddedViaCalendarApi
+                }
+                emitOutcomeNotice(outcome)
+                _inputText.value = ""
+                _activeDraft.value = null
+            }
+            GoogleApiResult.Unauthorized -> {
+                prefsRepo.setGoogleAccountConnected(false)
+                emitOutcomeNotice(LaunchOutcome.NeedsGoogleAuth)
+            }
+            is GoogleApiResult.Error -> {
+                emitOutcomeNotice(LaunchOutcome.ApiError(result.message))
+            }
+        }
+    }
+
+    fun connectGoogleAccount(context: Context) {
+        viewModelScope.launch {
+            when (val auth = GoogleWorkspaceApiClient.authorize(context)) {
+                is GoogleAuthState.Authorized -> {
+                    prefsRepo.setGoogleAccountConnected(true)
+                    _snackbarEvents.tryEmit(SnackbarNotice(getApplication<Application>().getString(R.string.google_account_connected)))
+                }
+                is GoogleAuthState.NeedsConsent -> {
+                    pendingApiDraft = null
+                    pendingApiTarget = null
+                    _authConsentEvents.tryEmit(auth.intentSender)
+                }
+                is GoogleAuthState.Failed -> {
+                    prefsRepo.setGoogleAccountConnected(false)
+                    emitOutcomeNotice(LaunchOutcome.ApiError(auth.message))
+                }
+            }
+        }
+    }
+
+    fun disconnectGoogleAccount() {
+        viewModelScope.launch {
+            prefsRepo.setGoogleAccountConnected(false)
+            TempoLogBuffer.log("GoogleAuth", "Google account marked disconnected")
+        }
+    }
+
+    fun onGoogleConsentResult(activity: Activity, resultCode: Int, data: Intent?) {
+        if (resultCode != Activity.RESULT_OK) {
+            pendingApiDraft = null
+            pendingApiTarget = null
+            val details = GoogleWorkspaceApiClient.extractAuthFailureDetails(activity, resultCode, data)
+            TempoLogBuffer.log("GoogleAuth", "Consent failed/canceled: $details")
+            emitOutcomeNotice(LaunchOutcome.ApiError(details))
+            return
+        }
+        val token = GoogleWorkspaceApiClient.extractTokenFromResult(activity, data)
+        if (token.isNullOrBlank()) {
+            pendingApiDraft = null
+            pendingApiTarget = null
+            emitOutcomeNotice(LaunchOutcome.NeedsGoogleAuth)
+            return
+        }
+        viewModelScope.launch {
+            prefsRepo.setGoogleAccountConnected(true)
+            val draft = pendingApiDraft
+            val target = pendingApiTarget
+            pendingApiDraft = null
+            pendingApiTarget = null
+            if (draft != null && target != null) {
+                _isParsing.value = true
+                executeGoogleApiCall(token, draft, target)
+                _isParsing.value = false
+            } else {
+                _snackbarEvents.tryEmit(SnackbarNotice(getApplication<Application>().getString(R.string.google_account_connected)))
+            }
+        }
     }
 
     fun dismissTasksMissingDialog() {
@@ -254,9 +414,9 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         _showTasksMissingDialog.value = false
         _tasksMissingPendingDraft.value = null
         viewModelScope.launch {
-            prefsRepo.setDefaultDestination(DefaultDestinationPref.CALENDAR)
+            prefsRepo.setGoogleTasksEnabled(false)
         }
-        TempoLogBuffer.log("Settings", "Default destination switched to CALENDAR from missing-Tasks prompt")
+        TempoLogBuffer.log("Settings", "Google Tasks disabled from missing-Tasks prompt")
         if (pending != null) {
             val calDraft = pending.copy(destination = TaskDestination.CALENDAR)
             val outcome = GoogleWorkspaceLauncher.launchCalendarInsert(context, calDraft)
@@ -315,10 +475,6 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { aiCoreEngine.downloadModel() }
     }
 
-    fun setDefaultDestination(pref: DefaultDestinationPref) {
-        viewModelScope.launch { prefsRepo.setDefaultDestination(pref) }
-    }
-
     fun setDefaultDuration(minutes: Int) {
         viewModelScope.launch { prefsRepo.setDefaultDuration(minutes) }
     }
@@ -347,10 +503,25 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     }
 
-    private fun emitDevScheduleNotice(context: Context, destination: TaskDestination, title: String) {
-        val base = when (destination) {
-            TaskDestination.CALENDAR -> context.getString(R.string.msg_dev_mode_calendar)
-            TaskDestination.TASKS -> context.getString(R.string.msg_dev_mode_tasks)
+    fun setGoogleTasksEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGoogleTasksEnabled(enabled) }
+    }
+
+    fun setExperimentalDatedTasksEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setExperimentalDatedTasksEnabled(enabled) }
+    }
+
+    fun setGoogleAccountApisEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGoogleAccountApisEnabled(enabled) }
+    }
+
+    private fun emitDevScheduleNotice(context: Context, target: ResolvedHandoffTarget, title: String) {
+        val base = when (target) {
+            ResolvedHandoffTarget.CALENDAR_INTENT -> context.getString(R.string.msg_dev_mode_calendar)
+            ResolvedHandoffTarget.TASKS_SHARE_INTENT -> context.getString(R.string.msg_dev_mode_tasks)
+            ResolvedHandoffTarget.SPECIAL_TASK_ACTION_INTENT -> context.getString(R.string.msg_dev_mode_task_action)
+            ResolvedHandoffTarget.GOOGLE_TASKS_API -> context.getString(R.string.msg_dev_mode_tasks_api)
+            ResolvedHandoffTarget.GOOGLE_CALENDAR_API -> context.getString(R.string.msg_dev_mode_calendar_api)
         }
         _snackbarEvents.tryEmit(SnackbarNotice("$base — \"$title\""))
     }
@@ -362,6 +533,11 @@ class TempoViewModel(application: Application) : AndroidViewModel(application) {
             LaunchOutcome.OpenedWebCalendar -> app.getString(R.string.msg_opened_calendar_web)
             LaunchOutcome.OpenedNativeTasks -> app.getString(R.string.msg_opened_tasks)
             LaunchOutcome.OpenedWebTasks -> app.getString(R.string.msg_opened_tasks_web)
+            LaunchOutcome.OpenedTaskAction -> app.getString(R.string.msg_opened_task_action)
+            LaunchOutcome.AddedViaTasksApi -> app.getString(R.string.msg_added_tasks_api)
+            LaunchOutcome.AddedViaCalendarApi -> app.getString(R.string.msg_added_calendar_api)
+            LaunchOutcome.NeedsGoogleAuth -> app.getString(R.string.google_account_needed)
+            is LaunchOutcome.ApiError -> "${app.getString(R.string.msg_api_error)} (${outcome.message})"
             LaunchOutcome.CopiedFallback -> app.getString(R.string.msg_copied_task)
         }
         _snackbarEvents.tryEmit(SnackbarNotice(msg))

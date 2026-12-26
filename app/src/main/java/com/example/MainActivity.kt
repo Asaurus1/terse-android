@@ -1,10 +1,14 @@
 package com.example
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -125,12 +129,27 @@ private fun TempoApp(viewModel: TempoViewModel) {
     val recentPhrases by viewModel.recentPhrases.collectAsStateWithLifecycle()
     val showTasksMissingDialog by viewModel.showTasksMissingDialog.collectAsStateWithLifecycle()
 
+    val consentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val activity = context as? Activity ?: return@rememberLauncherForActivityResult
+        viewModel.onGoogleConsentResult(activity, result.resultCode, result.data)
+    }
+
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { notice ->
             snackbarHostState.showSnackbar(
                 message = notice.message,
                 duration = SnackbarDuration.Short,
             )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.authConsentEvents.collect { intentSender ->
+            runCatching {
+                consentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }
         }
     }
 
@@ -245,7 +264,7 @@ private fun TempoApp(viewModel: TempoViewModel) {
                             preferences = preferences,
                             onRefreshStatus = viewModel::refreshAiCoreStatus,
                             onDownloadNano = viewModel::downloadGeminiNano,
-                            onDefaultDestinationChange = viewModel::setDefaultDestination,
+                            onGoogleTasksEnabledChange = viewModel::setGoogleTasksEnabled,
                             onDefaultDurationChange = viewModel::setDefaultDuration,
                             onAnchorHourChange = viewModel::setTimeAnchorHours,
                             onEngineModeChange = viewModel::setEngineMode,
@@ -253,6 +272,10 @@ private fun TempoApp(viewModel: TempoViewModel) {
                             onSimulateActionsChange = viewModel::setSimulateActionsEnabled,
                             onBottomLayoutChange = viewModel::setBottomLayoutEnabled,
                             onThemeModeChange = viewModel::setThemeMode,
+                            onExperimentalDatedTasksChange = viewModel::setExperimentalDatedTasksEnabled,
+                            onGoogleAccountApisChange = viewModel::setGoogleAccountApisEnabled,
+                            onConnectGoogleAccount = { viewModel.connectGoogleAccount(context) },
+                            onDisconnectGoogleAccount = viewModel::disconnectGoogleAccount,
                         )
                     }
                 }

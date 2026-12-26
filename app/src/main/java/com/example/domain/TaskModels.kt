@@ -24,12 +24,6 @@ enum class ParseEngineSource(val shortLabel: String) {
     ON_DEVICE_PARSER("On-Device Parser"),
 }
 
-enum class DefaultDestinationPref(val label: String) {
-    SMART("Smart detect"),
-    CALENDAR("Calendar"),
-    TASKS("Tasks"),
-}
-
 enum class EngineModePref(val label: String) {
     AUTO("AICore → Local"),
     LOCAL_ONLY("Local parser only"),
@@ -41,8 +35,13 @@ enum class ThemeModePref(val label: String) {
     DARK("Dark"),
 }
 
+enum class TaskHandoffMode(val label: String) {
+    CALENDAR_FOR_DATED("Calendar if dated"),
+    TASK_ACTION_BETA("Task action (beta)"),
+    GOOGLE_ACCOUNT("Google account"),
+}
+
 data class TempoPreferences(
-    val defaultDestination: DefaultDestinationPref = DefaultDestinationPref.SMART,
     val defaultDurationMinutes: Int = 30,
     val morningHour: Int = 9,
     val afternoonHour: Int = 14,
@@ -52,6 +51,10 @@ data class TempoPreferences(
     val simulateActionsEnabled: Boolean = false,
     val bottomLayoutEnabled: Boolean = false,
     val themeMode: ThemeModePref = ThemeModePref.SYSTEM,
+    val handoffMode: TaskHandoffMode = TaskHandoffMode.CALENDAR_FOR_DATED,
+    val googleTasksEnabled: Boolean = true,
+    val experimentalDatedTasksEnabled: Boolean = false,
+    val googleAccountConnected: Boolean = false,
 ) {
     val shouldSimulateActions: Boolean
         get() = devModeEnabled && simulateActionsEnabled

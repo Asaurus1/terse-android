@@ -68,4 +68,29 @@
     <string name="tasks_missing_body">Terse can\'t send this to the Google Tasks app because it isn\'t installed. Would you like to use your calendar by default for all entries instead?</string>
     <string name="tasks_missing_use_calendar">Use Calendar by default</string>
     <string name="tasks_missing_open_web">Open Tasks on web</string>
+
+    <!-- Task handoff modes -->
+    <string name="settings_handoff_label">Task Handoff</string>
+    <string name="handoff_google_tasks_title">Enable Google Tasks</string>
+    <string name="handoff_google_tasks_subtitle_on">Undated items go to Tasks; dated or timed items open in Calendar (where you can switch to a task).</string>
+    <string name="handoff_google_tasks_subtitle_off">All items are sent to Calendar.</string>
+    <string name="handoff_beta_switch_title">Experimental dated tasks (beta)</string>
+    <string name="handoff_beta_switch_subtitle">Tries Google Calendar\'s TASK_INSERT and Android task-create actions for date-only tasks.</string>
+    <string name="handoff_google_api_switch_title">Use Google account APIs</string>
+    <string name="handoff_google_api_switch_subtitle">Sends undated and date-only tasks to Google Tasks, and timed items or events to Google Calendar.</string>
+    <string name="handoff_google_api_switch_subtitle_cal_only">Sends all items to Google Calendar.</string>
+    <string name="handoff_hint_calendar_keeps_date">Opens in Calendar to keep the date (switch to Task there).</string>
+    <string name="handoff_hint_task_exp">Tries experimental task action.</string>
+    <string name="google_account_connect">Connect Google account</string>
+    <string name="google_account_connected">Google account connected</string>
+    <string name="google_account_disconnect">Disconnect</string>
+    <string name="google_account_needed">Connect your Google account in Settings first.</string>
+    <string name="msg_added_tasks_api">Added to Google Tasks</string>
+    <string name="msg_added_calendar_api">Added to Google Calendar</string>
+    <string name="msg_opened_task_action">Opened task action</string>
+    <string name="msg_api_error">Couldn\'t reach Google API — try again or switch handoff mode.</string>
+    <string name="msg_dev_mode_tasks_api">Dev mode: would add via Google Tasks API (not sent)</string>
+    <string name="msg_dev_mode_calendar_api">Dev mode: would add via Google Calendar API (not sent)</string>
+    <string name="msg_dev_mode_task_action">Dev mode: would try task action (not sent)</string>
+    <string name="settings_privacy_note_api">Parsing stays on your device. Only scheduled items are sent to your Google account.</string>
 </resources>

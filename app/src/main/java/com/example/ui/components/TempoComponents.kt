@@ -140,6 +140,7 @@ fun DestinationSegmentToggle(
     selected: TaskDestination,
     onSelect: (TaskDestination) -> Unit,
     modifier: Modifier = Modifier,
+    tasksLabel: String = "Tasks",
 ) {
     Row(
         modifier = modifier
@@ -161,7 +162,7 @@ fun DestinationSegmentToggle(
                 .testTag("dest_toggle_calendar"),
         )
         DestinationOption(
-            label = "Tasks",
+            label = tasksLabel,
             icon = if (selected == TaskDestination.TASKS) Icons.Rounded.TaskAlt else Icons.Outlined.TaskAlt,
             isSelected = selected == TaskDestination.TASKS,
             selectedContainer = MaterialTheme.colorScheme.secondary,

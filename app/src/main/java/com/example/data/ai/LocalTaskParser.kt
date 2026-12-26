@@ -1,6 +1,5 @@
 package com.example.data.ai
 
-import com.example.domain.DefaultDestinationPref
 import com.example.domain.ParseEngineSource
 import com.example.domain.ParsedTaskDraft
 import com.example.domain.RecurrenceRule
@@ -62,10 +61,7 @@ object LocalTaskParser {
                 time = null,
                 isAllDay = false,
                 durationMinutes = prefs.defaultDurationMinutes,
-                destination = when (prefs.defaultDestination) {
-                    DefaultDestinationPref.CALENDAR -> TaskDestination.CALENDAR
-                    else -> TaskDestination.TASKS
-                },
+                destination = if (prefs.googleTasksEnabled) TaskDestination.TASKS else TaskDestination.CALENDAR,
                 hasExplicitDuration = false,
             )
         }
@@ -142,37 +138,20 @@ object LocalTaskParser {
             }
         }
 
-        // 6. Relative date ("day after tomorrow", "tomorrow", "today", "tonight", "in 3 days/weeks/months", "this weekend")
+        // 6-8. Scheduling date: prefer non-possessive date phrases (skip e.g. "next monday's" in
+        // "Review next monday's slides tomorrow") while falling back to a single possessive match if needed.
         if (date == null) {
-            val relDateRes = extractRelativeDate(working, today)
-            if (relDateRes != null) {
-                date = relDateRes.date
-                if (relDateRes.suggestedAllDay && time == null) isAllDay = true
-                if (relDateRes.suggestedTimeSlot == "tonight" && time == null) {
+            val allMatches = findAllDateMatches(working, today)
+            val chosen = allMatches.firstOrNull { !it.isPossessive }
+                ?: allMatches.firstOrNull()
+            if (chosen != null) {
+                date = chosen.date
+                if (chosen.suggestedAllDay && time == null) isAllDay = true
+                if (chosen.suggestedTimeSlot == "tonight" && time == null) {
                     time = LocalTime.of(20, 0)
                 }
-                matched += relDateRes.label
-                working = relDateRes.remaining
-            }
-        }
-
-        // 7. Explicit date ("2026-12-25", "12/25", "Dec 25th", "the 1st")
-        if (date == null) {
-            val explicitDateRes = extractExplicitDate(working, today)
-            if (explicitDateRes != null) {
-                date = explicitDateRes.date
-                matched += explicitDateRes.label
-                working = explicitDateRes.remaining
-            }
-        }
-
-        // 8. Weekday ("next Friday", "this Tuesday", "Monday")
-        if (date == null) {
-            val weekdayRes = extractWeekday(working, today)
-            if (weekdayRes != null) {
-                date = weekdayRes.date
-                matched += weekdayRes.label
-                working = weekdayRes.remaining
+                matched += chosen.label
+                working = chosen.remaining
             }
         }
 
@@ -241,12 +220,63 @@ object LocalTaskParser {
         )
     }
 
+    data class DateCandidate(
+        val phrase: String,
+        val date: LocalDate,
+        val isPossessive: Boolean = false,
+    )
+
+    /**
+     * Extracts all deterministic date phrases present in [input] with their resolved calendar
+     * dates and whether they are possessive noun modifiers (e.g. "next monday's" in
+     * "Review next monday's slides tomorrow").
+     */
+    fun extractAllDateCandidates(
+        input: String,
+        today: LocalDate = LocalDate.now(),
+    ): List<DateCandidate> = findAllDateMatches(input, today).map { match ->
+        DateCandidate(
+            phrase = match.label,
+            date = match.date,
+            isPossessive = match.isPossessive,
+        )
+    }
+
+    private fun findAllDateMatches(input: String, today: LocalDate): List<DateMatch> {
+        val matches = mutableListOf<DateMatch>()
+        var remaining = input
+        repeat(6) {
+            val match = extractRelativeDate(remaining, today)
+                ?: extractExplicitDate(remaining, today)
+                ?: extractWeekday(remaining, today)
+                ?: return@repeat
+            if (match.remaining == remaining) return@repeat
+            // Compute the removal against the original input so callers can strip only the chosen match
+            val idxInOriginal = input.indexOf(match.label, ignoreCase = true)
+            val cleanRemaining = if (idxInOriginal >= 0) {
+                input.removeRange(idxInOriginal, (idxInOriginal + match.label.length).coerceAtMost(input.length))
+            } else {
+                match.remaining
+            }
+            matches += match.copy(remaining = cleanRemaining)
+            remaining = match.remaining
+        }
+        return matches
+    }
+
+    private fun isPossessiveSuffix(input: String, endIndexExclusive: Int): Boolean {
+        if (endIndexExclusive >= input.length) return false
+        val tail = input.substring(endIndexExclusive)
+        return Regex("""^['’]s\b""", RegexOption.IGNORE_CASE).containsMatchIn(tail)
+    }
+
     private data class DateMatch(
         val date: LocalDate,
         val label: String,
         val remaining: String,
         val suggestedAllDay: Boolean = false,
         val suggestedTimeSlot: String? = null,
+        val isPossessive: Boolean = false,
     )
 
     private data class TimeMatch(
@@ -416,30 +446,30 @@ object LocalTaskParser {
 
     private fun extractRelativeDate(input: String, today: LocalDate): DateMatch? {
         Regex("""\bday\s+after\s+tomorrow\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today.plusDays(2), m.value.trim(), input.removeRange(m.range))
+            return DateMatch(today.plusDays(2), m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\b(?:tomorrow|tmrw|tmr)\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today.plusDays(1), m.value.trim(), input.removeRange(m.range))
+            return DateMatch(today.plusDays(1), m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\btonight\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today, m.value.trim(), input.removeRange(m.range), suggestedTimeSlot = "tonight")
+            return DateMatch(today, m.value.trim(), input.removeRange(m.range), suggestedTimeSlot = "tonight", isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\btoday\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today, m.value.trim(), input.removeRange(m.range))
+            return DateMatch(today, m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\bthis\s+weekend\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
             val sat = if (today.dayOfWeek == DayOfWeek.SATURDAY || today.dayOfWeek == DayOfWeek.SUNDAY) today
             else today.with(TemporalAdjusters.next(DayOfWeek.SATURDAY))
-            return DateMatch(sat, m.value.trim(), input.removeRange(m.range), suggestedAllDay = true)
+            return DateMatch(sat, m.value.trim(), input.removeRange(m.range), suggestedAllDay = true, isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\bnext\s+week\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)), m.value.trim(), input.removeRange(m.range))
+            return DateMatch(today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)), m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\bend\s+of\s+(?:the\s+)?week\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today.with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY)), m.value.trim(), input.removeRange(m.range))
+            return DateMatch(today.with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY)), m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\bend\s+of\s+(?:the\s+)?month\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
-            return DateMatch(today.with(TemporalAdjusters.lastDayOfMonth()), m.value.trim(), input.removeRange(m.range))
+            return DateMatch(today.with(TemporalAdjusters.lastDayOfMonth()), m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         Regex("""\bin\s+(\d+)\s*(days?|weeks?|wks?|months?)\b""", RegexOption.IGNORE_CASE).find(input)?.let { m ->
             val n = m.groupValues[1].toLongOrNull() ?: 1L
@@ -449,7 +479,7 @@ object LocalTaskParser {
                 unit.startsWith("w") -> today.plusWeeks(n)
                 else -> today.plusMonths(n)
             }
-            return DateMatch(target, m.value.trim(), input.removeRange(m.range))
+            return DateMatch(target, m.value.trim(), input.removeRange(m.range), isPossessive = isPossessiveSuffix(input, m.range.last + 1))
         }
         return null
     }
@@ -523,7 +553,12 @@ object LocalTaskParser {
             "this" -> today.with(TemporalAdjusters.nextOrSame(targetDow))
             else -> today.with(TemporalAdjusters.next(targetDow))
         }
-        return DateMatch(resolved, match.value.trim(), input.removeRange(match.range))
+        return DateMatch(
+            date = resolved,
+            label = match.value.trim(),
+            remaining = input.removeRange(match.range),
+            isPossessive = isPossessiveSuffix(input, match.range.last + 1),
+        )
     }
 
     private fun extractTime(input: String): TimeMatch? {
@@ -588,15 +623,12 @@ object LocalTaskParser {
             return TaskDestination.TASKS to working.removeRange(it.range)
         }
 
-        if (prefs.defaultDestination == DefaultDestinationPref.CALENDAR) {
-            return TaskDestination.CALENDAR to working
-        }
-        if (prefs.defaultDestination == DefaultDestinationPref.TASKS) {
-            return TaskDestination.TASKS to working
-        }
-
         // Default rule: explicit duration -> CALENDAR; no duration -> TASKS
-        val dest = if (hasExplicitDuration) TaskDestination.CALENDAR else TaskDestination.TASKS
+        val dest = if (hasExplicitDuration || !prefs.googleTasksEnabled) {
+            TaskDestination.CALENDAR
+        } else {
+            TaskDestination.TASKS
+        }
         return dest to working
     }
 

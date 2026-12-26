@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddToHomeScreen
@@ -70,8 +68,8 @@ import com.example.data.ai.TempoLogBuffer
 import com.example.data.ai.TempoLogEntry
 import com.example.data.integration.GoogleWorkspaceLauncher
 import com.example.domain.AiCoreStatus
-import com.example.domain.DefaultDestinationPref
 import com.example.domain.EngineModePref
+import com.example.domain.TaskHandoffMode
 import com.example.domain.TempoPreferences
 import com.example.domain.ThemeModePref
 import com.example.ui.quickadd.QuickAddActivity
@@ -87,7 +85,7 @@ fun EngineScreen(
     preferences: TempoPreferences,
     onRefreshStatus: () -> Unit,
     onDownloadNano: () -> Unit,
-    onDefaultDestinationChange: (DefaultDestinationPref) -> Unit,
+    onGoogleTasksEnabledChange: (Boolean) -> Unit,
     onDefaultDurationChange: (Int) -> Unit,
     onAnchorHourChange: (Int?, Int?, Int?) -> Unit,
     onEngineModeChange: (EngineModePref) -> Unit,
@@ -95,6 +93,10 @@ fun EngineScreen(
     onSimulateActionsChange: (Boolean) -> Unit,
     onBottomLayoutChange: (Boolean) -> Unit,
     onThemeModeChange: (ThemeModePref) -> Unit,
+    onExperimentalDatedTasksChange: (Boolean) -> Unit,
+    onGoogleAccountApisChange: (Boolean) -> Unit,
+    onConnectGoogleAccount: () -> Unit,
+    onDisconnectGoogleAccount: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -118,7 +120,7 @@ fun EngineScreen(
                 )
             }
 
-            // Scheduling Defaults Card
+            // Scheduling Defaults Card (user customization only)
             item(key = "defaults_card") {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -134,39 +136,6 @@ fun EngineScreen(
                             text = stringResource(R.string.settings_defaults_title),
                             style = MaterialTheme.typography.titleMedium,
                         )
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "DEFAULT DESTINATION",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                DefaultDestinationPref.entries.forEach { dest ->
-                                    FilterChip(
-                                        selected = preferences.defaultDestination == dest,
-                                        onClick = { onDefaultDestinationChange(dest) },
-                                        label = { Text(dest.label) },
-                                        modifier = Modifier.testTag("default_dest_${dest.name.lowercase()}"),
-                                    )
-                                }
-                            }
-                            val isTasksInstalled = remember(context) {
-                                GoogleWorkspaceLauncher.isTasksAppInstalled(context)
-                            }
-                            if (!isTasksInstalled) {
-                                Text(
-                                    text = stringResource(R.string.settings_tasks_not_installed),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -212,6 +181,156 @@ fun EngineScreen(
                                 onDecrement = { onAnchorHourChange(null, null, preferences.eveningHour - 1) },
                                 onIncrement = { onAnchorHourChange(null, null, preferences.eveningHour + 1) },
                             )
+                        }
+                    }
+                }
+            }
+
+            // Task Handoff Card (app routing behavior)
+            item(key = "handoff_card") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_handoff_label),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+
+                        val useGoogleApis = preferences.handoffMode == TaskHandoffMode.GOOGLE_ACCOUNT
+                        val tasksEnabled = preferences.googleTasksEnabled
+                        val useBetaTaskAction = preferences.experimentalDatedTasksEnabled
+
+                        val isTasksInstalled = remember(context) {
+                            GoogleWorkspaceLauncher.isTasksAppInstalled(context)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.handoff_google_tasks_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (tasksEnabled) R.string.handoff_google_tasks_subtitle_on
+                                        else R.string.handoff_google_tasks_subtitle_off,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (tasksEnabled && !isTasksInstalled && !useGoogleApis) {
+                                    Text(
+                                        text = stringResource(R.string.settings_tasks_not_installed),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = tasksEnabled,
+                                onCheckedChange = onGoogleTasksEnabledChange,
+                                modifier = Modifier.testTag("handoff_google_tasks_switch"),
+                            )
+                        }
+
+                        if (tasksEnabled) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.handoff_beta_switch_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (!useGoogleApis) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.handoff_beta_switch_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                            alpha = if (!useGoogleApis) 1f else 0.7f,
+                                        ),
+                                    )
+                                }
+                                Switch(
+                                    checked = useBetaTaskAction,
+                                    enabled = !useGoogleApis,
+                                    onCheckedChange = onExperimentalDatedTasksChange,
+                                    modifier = Modifier.testTag("handoff_beta_switch"),
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.handoff_google_api_switch_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (tasksEnabled) R.string.handoff_google_api_switch_subtitle
+                                        else R.string.handoff_google_api_switch_subtitle_cal_only,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = useGoogleApis,
+                                onCheckedChange = onGoogleAccountApisChange,
+                                modifier = Modifier.testTag("handoff_google_api_switch"),
+                            )
+                        }
+
+                        if (useGoogleApis) {
+                            if (preferences.googleAccountConnected) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.google_account_connected),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                    TextButton(
+                                        onClick = onDisconnectGoogleAccount,
+                                        modifier = Modifier.testTag("google_account_disconnect_button"),
+                                    ) {
+                                        Text(stringResource(R.string.google_account_disconnect))
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onConnectGoogleAccount,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("google_account_connect_button"),
+                                ) {
+                                    Text(stringResource(R.string.google_account_connect))
+                                }
+                            }
                         }
                     }
                 }
@@ -433,7 +552,13 @@ fun EngineScreen(
             // Quiet single-line privacy footnote
             item(key = "privacy_footnote") {
                 Text(
-                    text = stringResource(R.string.settings_privacy_note),
+                    text = stringResource(
+                        if (preferences.handoffMode == TaskHandoffMode.GOOGLE_ACCOUNT) {
+                            R.string.settings_privacy_note_api
+                        } else {
+                            R.string.settings_privacy_note
+                        },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     textAlign = TextAlign.Center,
